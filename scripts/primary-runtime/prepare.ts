@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { cp } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -214,54 +214,94 @@ export async function preparePrimaryRuntime(options: PreparePrimaryRuntimeOption
   const paths = { runtime: resolve(options.output), downloads: resolve(options.cache) }
   mkdirSync(paths.runtime, { recursive: true })
   mkdirSync(paths.downloads, { recursive: true })
-  const staging = mkdtempSync(join(tmpdir(), 'dsh-primary-'))
-  try {
-    const output = join(staging, 'payload')
-    const dependencies = join(output, 'dependencies')
-    mkdirSync(dependencies, { recursive: true })
-    const platform = target === 'win-x64' ? 'win32' : target.startsWith('linux-') ? 'linux' : 'darwin'
-    const arch = target.endsWith('-arm64') ? 'arm64' : 'x64'
-    let pnpmVersion: string | undefined
-    if (!options.pythonOnly) {
-      const node = join(dependencies, 'node')
-      await downloadNodeRuntime(target, node, paths.downloads)
-      mkdirSync(join(node, 'node_modules'))
-      writeFileSync(join(node, 'node_modules', 'README.txt'), 'Reserved for bundled Node packages. pnpm uses its default installation directories.\n')
-      if (options.pnpmArchive !== undefined) {
-        pnpmVersion = options.pnpmArchive.version
-        await downloadRuntimeNpmPackage(options.pnpmArchive, join(dependencies, 'pnpm'), paths.downloads)
-      } else {
-        const pnpmManifest = createRequire(import.meta.url).resolve('pnpm')
-        pnpmVersion = (JSON.parse(readFileSync(pnpmManifest, 'utf8')) as { version: string }).version
-        await cp(dirname(pnpmManifest), join(dependencies, 'pnpm'), { recursive: true, dereference: true })
+  const platform = target === 'win-x64' ? 'win32' : target.startsWith('linux-') ? 'linux' : 'darwin'
+  const arch = target.endsWith('-arm64') ? 'arm64' : 'x64'
+  const pnpmVersion = options.pythonOnly === true
+    ? undefined
+    : options.pnpmArchive?.version ?? (JSON.parse(readFileSync(createRequire(import.meta.url).resolve('pnpm'), 'utf8')) as { version: string }).version
+  const manifest: PrimaryRuntimeManifest = {
+    desktopVersion: options.version,
+    platform,
+    arch,
+    payloadDigest: primaryRuntimePayloadDigest(target, lock, pnpmVersion),
+    python: lock.pythonVersion,
+    ...(pnpmVersion === undefined ? {} : { node: lock.nodeVersion, pnpm: pnpmVersion }),
+    pythonPackages: lock.pythonPackages,
+  }
+  const destination = join(paths.runtime, 'primary-runtime')
+  // 载荷内容完全由 lock.json 的摘要与声明的组件版本决定：同一目标重复解包 Node、Python 与全部
+  // wheel 只会得到同样的文件，所以清单一致时直接复用，跳过几百 MB 的暂存与复制。
+  if (!reusablePrimaryRuntime(destination, manifest)) {
+    const staging = mkdtempSync(join(tmpdir(), 'dsh-primary-'))
+    try {
+      const output = join(staging, 'payload')
+      const dependencies = join(output, 'dependencies')
+      mkdirSync(dependencies, { recursive: true })
+      if (!options.pythonOnly) {
+        const node = join(dependencies, 'node')
+        await downloadNodeRuntime(target, node, paths.downloads)
+        mkdirSync(join(node, 'node_modules'))
+        writeFileSync(join(node, 'node_modules', 'README.txt'), 'Reserved for bundled Node packages. pnpm uses its default installation directories.\n')
+        if (options.pnpmArchive !== undefined) {
+          await downloadRuntimeNpmPackage(options.pnpmArchive, join(dependencies, 'pnpm'), paths.downloads)
+        } else {
+          await cp(dirname(createRequire(import.meta.url).resolve('pnpm')), join(dependencies, 'pnpm'), { recursive: true, dereference: true })
+        }
+        prunePnpmForeignNativePackages(join(dependencies, 'pnpm'), platform, arch)
       }
-      prunePnpmForeignNativePackages(join(dependencies, 'pnpm'), platform, arch)
+      await extractTar({ file: await pythonArchive(target, paths.downloads), cwd: dependencies })
+      const entries = workspaceDependencyPaths(output, manifest)
+      for (const wheel of [...lock.targets[target].wheels, ...lock.wheels]) {
+        await unpackPrimaryRuntimeWheel(await downloadPrimaryRuntimeAsset(wheel.url, wheel.sha256, paths.downloads), entries.pythonPackages)
+      }
+      prunePrimaryRuntimePythonTests(entries.pythonPackages)
+      writeFileSync(join(output, 'runtime.json'), `${JSON.stringify(manifest, undefined, 2)}\n`)
+      rmSync(destination, { recursive: true, force: true })
+      await copyPrimaryRuntime(output, destination, manifest)
+    } finally {
+      rmSync(staging, { recursive: true, force: true })
     }
-    await extractTar({ file: await pythonArchive(target, paths.downloads), cwd: dependencies })
-    const manifest: PrimaryRuntimeManifest = {
-      desktopVersion: options.version,
-      platform,
-      arch,
-      payloadDigest: primaryRuntimePayloadDigest(target, lock, pnpmVersion),
-      python: lock.pythonVersion,
-      ...(pnpmVersion === undefined ? {} : { node: lock.nodeVersion, pnpm: pnpmVersion }),
-      pythonPackages: lock.pythonPackages,
-    }
-    const entries = workspaceDependencyPaths(output, manifest)
-    for (const wheel of [...lock.targets[target].wheels, ...lock.wheels]) {
-      await unpackPrimaryRuntimeWheel(await downloadPrimaryRuntimeAsset(wheel.url, wheel.sha256, paths.downloads), entries.pythonPackages)
-    }
-    prunePrimaryRuntimePythonTests(entries.pythonPackages)
-    writeFileSync(join(output, 'runtime.json'), `${JSON.stringify(manifest, undefined, 2)}\n`)
-    const destination = join(paths.runtime, 'primary-runtime')
-    rmSync(destination, { recursive: true, force: true })
-    await copyPrimaryRuntime(output, destination, manifest)
-  } finally {
-    rmSync(staging, { recursive: true, force: true })
   }
   const assets = options.skillSource ?? join(dirname(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-skill-office/package.json')), 'assets')
   await prepareOfficeSkillAssets(assets,
     join(paths.runtime, 'office-skills'))
+}
+
+/**
+ * Decide whether an already materialized payload matches these preparation inputs.
+ * @param destination - Final payload directory to inspect.
+ * @param expected - Manifest the current lock and options would write.
+ * @returns True when every locked component is present and unchanged.
+ */
+function reusablePrimaryRuntime(destination: string, expected: PrimaryRuntimeManifest): boolean {
+  const manifestPath = join(destination, 'runtime.json')
+  if (!existsSync(manifestPath)) return false
+  let current: PrimaryRuntimeManifest
+  try {
+    current = parsePrimaryRuntime(JSON.parse(readFileSync(manifestPath, 'utf8')))
+  } catch {
+    return false
+  }
+  /** Compare only what the lock and options determine; the carrier version is metadata. */
+  const locked = (manifest: PrimaryRuntimeManifest): string => JSON.stringify({
+    platform: manifest.platform,
+    arch: manifest.arch,
+    payloadDigest: manifest.payloadDigest,
+    python: manifest.python,
+    node: manifest.node,
+    pnpm: manifest.pnpm,
+    pythonPackages: manifest.pythonPackages,
+  })
+  if (locked(current) !== locked(expected)) return false
+  const entries = workspaceDependencyPaths(destination, current)
+  if (!existsSync(entries.python)) return false
+  if (entries.node !== undefined && !existsSync(entries.node)) return false
+  if (entries.pnpm !== undefined && !existsSync(entries.pnpm)) return false
+  // 版本号变了只更新清单，不必重搬载荷
+  if (current.desktopVersion !== expected.desktopVersion) {
+    writeFileSync(manifestPath, `${JSON.stringify({ ...current, desktopVersion: expected.desktopVersion }, undefined, 2)}\n`)
+  }
+  return true
 }
 
 /**
