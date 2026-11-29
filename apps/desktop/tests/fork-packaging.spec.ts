@@ -8,7 +8,7 @@
 
 import { SHIPPED_LOCALE_IDS } from '../../../scripts/shipped-locales.ts'
 import type { DesktopElectronBuilderConfig } from '../electron-builder.config.mjs'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
@@ -79,5 +79,39 @@ describe('fork brand resources', () => {
     expect(locales).toEqual(SHIPPED_LOCALE_IDS.map(id => id === 'zh' ? 'zh_CN' : id))
     // ...and keep the fork's own guarantee that its two product locales stay declared.
     expect(locales).toEqual(expect.arrayContaining(['en', 'zh_CN']))
+  })
+})
+
+describe('fork artwork matches the mark the client draws', () => {
+  /** PNG IHDR: width / height live at byte 16..24. */
+  function pngEdge(bytes: Buffer): { width: number; height: number } {
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+  }
+
+  it('ships square 1024 app icon bitmaps (window icon, packaged icon.png, mac bundle)', () => {
+    for (const name of ['icon.png', 'icon-windows.png', 'icon-macos.png']) {
+      const bytes = readFileSync(forkAsset(name))
+      expect(pngEdge(bytes), name).toEqual({ width: 1024, height: 1024 })
+    }
+  })
+
+  it('packs the tray ICO with every Windows display scale', () => {
+    // The tray is drawn at 16 logical px; Windows picks the bitmap by scale, so a single 16 px
+    // bitmap would look blurry on a 150 % / 200 % display. Regenerate with render:fork-icons.
+    const bytes = readFileSync(forkAsset('tray-windows.ico'))
+    expect(bytes.readUInt16LE(0)).toBe(0)
+    expect(bytes.readUInt16LE(2)).toBe(1)
+    const count = bytes.readUInt16LE(4)
+    const sizes = Array.from({ length: count }, (_, index) => bytes.readUInt8(6 + 16 * index))
+    expect(sizes).toEqual([16, 20, 24, 32, 40, 48, 64])
+  })
+
+  it('keeps the vector source in sync with the flat mark (dark tile + three bars + play triangle)', () => {
+    // Guards the render source itself: a merge that restores the old auto-traced "3" artwork would
+    // otherwise only show up as a wrong taskbar / tray icon on a real machine.
+    const svg = readFileSync(forkAsset('icon-windows.svg'), 'utf8')
+    expect(svg).toContain('fill="#31363D"')
+    expect(svg).toContain('fill="#2F6FED"')
+    expect(svg).not.toContain('<image')
   })
 })
