@@ -1839,6 +1839,22 @@ label.registryOption {
   color: var(--dsw-alias-state-error-primary);
 }
 
+/* The proactive banner above the list: the same finding as the sidebar dot, made readable in place. */
+.updateBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 24px 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-state-business-primary);
+  border-radius: 8px;
+  background: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 /* A bundle's Versions section: one summary row that unfolds into the newer versions or the registries asked. */
 .versionPanel {
   container-type: inline-size;

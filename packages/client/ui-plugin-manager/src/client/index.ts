@@ -26,6 +26,7 @@ import type {} from '@deepseek-ai/dsh-plugin-manager/types'
 import { PluginManagerPage } from './PluginManagerPage.tsx'
 import { createPluginHeaderRef } from './header-scroll.ts'
 import { PluginRefreshToast, type PluginRefreshToastFace } from './PluginRefreshToast.tsx'
+import { PluginUpdateToast, type PluginUpdateToastFace } from './PluginUpdateToast.tsx'
 import { PluginsPanelIcon } from './PluginsPanelIcon.tsx'
 import { configLedgerSource } from './config-ledger.ts'
 import { tabLedgerSource } from './tab-ledger.ts'
@@ -114,6 +115,8 @@ export function apply(ctx: ClientContext): void {
     }
     // Host changes made while access was withdrawn reached no subscription below.
     refresh()
+    // 启动即查一次有没有可更新的插件：不打开插件页也能在侧栏看到红点（L2）。
+    controller.startUpdateWatch()
     yield ctx.remote.$on('plugin-manager/changed', refresh)
     yield ctx.remote.$on('plugin-manager/install-log', (chunk) => { controller.appendLog(chunk) })
     yield ctx.remote.$on('plugin-manager/install-state', (progress) => { controller.installProgress(progress) })
@@ -126,6 +129,13 @@ export function apply(ctx: ClientContext): void {
         dismissNotice: face.dismissNotice,
       }),
     }, PluginRefreshToast))
+    // 一次性的「有插件可更新」提示：与红点、横幅共用 update-watch 的状态。
+    yield ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+      name: 'shell.overlay', id: 'plugin-manager.update-toast', locale: NS,
+      inject: (): PluginUpdateToastFace => ({
+        openPlugins: () => { ctx.layout.selectPanel(PANEL_ID) },
+      }),
+    }, PluginUpdateToast))
     yield ctx.slots.inject('main', function* () {
       const handle = createNavigationStore(), instance = handle.create()
       const store: typeof handle = { ...handle, create: () => instance }

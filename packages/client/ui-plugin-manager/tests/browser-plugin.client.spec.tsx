@@ -157,7 +157,11 @@ describe('ui-plugin-manager browser plugin', () => {
     expect(b.panelInfo.getSnapshot().activePanelId).toBe(PANEL_ID)
     expect(navigation.getSnapshot()).toEqual({ tab: 'installed', view: { kind: 'list' } })
     expect(face.hooks.pluginManager.getSnapshot().install.open).toBe(false)
-    expect(b.list).not.toHaveBeenCalled()
+    // L2：启动的后台更新检查会自动读一次库存，这段导航本身不再额外触发读取。
+    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(1) })
+    b.ctx.pluginNavigation.openList()
+    await Promise.resolve()
+    expect(b.list).toHaveBeenCalledTimes(1)
   })
 
   it('shares refresh failures with the overlay after navigation and releases both registrations across reloads', async () => {
@@ -208,17 +212,19 @@ describe('ui-plugin-manager browser plugin', () => {
     const face = injected as PluginManagerFace
     face.ensure()
     await vi.waitFor(() => { expect(face.hooks.pluginManager.getSnapshot().status).toBe('ready') })
-    expect(b.list).toHaveBeenCalledTimes(1)
+    // 启动的更新检查 + 首次渲染都会读库存；后续断言只关心"还会不会再读"。
+    const settled = b.list.mock.calls.length
+    expect(settled).toBeGreaterThanOrEqual(1)
 
     b.access!.set(false)
     expect(b.slots.entries('main')).toEqual([])
     b.remote.emit('plugin-manager/changed', [{ reason: 'install' }])
     await Promise.resolve()
-    expect(b.list).toHaveBeenCalledTimes(1)
+    expect(b.list).toHaveBeenCalledTimes(settled)
 
     b.access!.set(true)
     expect(b.slots.entries('main')).toHaveLength(1)
-    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(2) })
+    await vi.waitFor(() => { expect(b.list.mock.calls.length).toBeGreaterThan(settled) })
   })
 
   it('contributes the entry, page, and navigation only while the current Peer may list bundles, and observes changes either way', async () => {
@@ -285,14 +291,13 @@ describe('ui-plugin-manager browser plugin', () => {
     expect(face.resolveText(text)).toBe('Local tools')
     b.locale.setLocale('zh')
     expect(face.hooks.configLedger.getSnapshot()).toEqual({ items: [], bundles: new Set(), rows: new Set() })
-    // A Host change before the first render is not a reason to read.
+    // L2：启动即做一次更新检查，页面还没渲染就已经有库存。
+    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(1) })
+    // A Host change invalidates that inventory and reads again.
     b.remote.emit('plugin-manager/changed', [{ reason: 'install' }])
-    b.ctx.emit('connection/reset')
-    await Promise.resolve()
-    expect(b.list).not.toHaveBeenCalled()
+    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(2) })
     face.ensure()
     await vi.waitFor(() => { expect(face.hooks.pluginManager.getSnapshot().status).toBe('ready') })
-    expect(b.list).toHaveBeenCalledTimes(1)
     // A profile change invalidates reads without withdrawing the displayed document.
     face.loadDetail('dsh-a', '1.0.0', 'en', false)
     await vi.waitFor(() => { expect(Object.values(face.hooks.bundleDetails.getSnapshot())[0]?.status).toBe('ready') })
@@ -301,10 +306,10 @@ describe('ui-plugin-manager browser plugin', () => {
     expect(face.detailImage('dsh-a', 'README.md', 'a.png', false)).toContain('api/plugin-manager/detail-file?bundle=dsh-a')
     expect(face.hooks.locale.getSnapshot().active).toBe('zh')
     b.remote.emit('plugin-manager/changed', [{ reason: 'bundle' }])
-    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(2) })
+    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(3) })
     expect(face.hooks.bundleDetails.getSnapshot()).toEqual(loadedDetails)
     b.ctx.emit('connection/reset')
-    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(3) })
+    await vi.waitFor(() => { expect(b.list).toHaveBeenCalledTimes(4) })
 
     // Install output folds into an open run only.
     face.openInstall()
@@ -324,6 +329,6 @@ describe('ui-plugin-manager browser plugin', () => {
     expect(b.slots.entries('sidebar.panellist')).toHaveLength(0)
     b.remote.emit('plugin-manager/changed', [{ reason: 'install' }])
     await Promise.resolve()
-    expect(b.list).toHaveBeenCalledTimes(3)
+    expect(b.list).toHaveBeenCalledTimes(4)
   })
 })

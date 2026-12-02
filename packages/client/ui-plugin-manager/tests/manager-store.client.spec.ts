@@ -10,6 +10,7 @@ import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PluginTab } from '../src/client/tab-ledger.ts'
 import type { ConfigLedger } from '../src/client/config-ledger.ts'
 import { installable, offeredRegistries, packageView, PluginManagerController, rowKey, sortPackages, updateCandidate } from '../src/client/manager-store.ts'
+import { resetUpdateWatch, updateWatch } from '../src/client/update-watch.ts'
 
 const INCOMPATIBLE = { name: 'dsh-late', version: '2.0.0', runtimeVersion: '0.1.0', requirements: { '@deepseek-ai/dsh': '^0.2.0' } }
 const ROW_ENTRY = 'include:sidebar' as PluginEntryId
@@ -167,6 +168,49 @@ describe('sortPackages', () => {
     const { state, controller } = bench({ listBundles: vi.fn(() => Promise.resolve(ok([zeta, BUNDLE, alpha]))) })
     await controller.load()
     expect(state().packages.map(pkg => pkg.name)).toEqual(['@acme/dsh-alpha', 'dsh-better-sidebar', 'dsh-zeta'])
+  })
+})
+
+describe('startup update watch', () => {
+  it('checks each updatable package once and publishes the newer versions', async () => {
+    resetUpdateWatch()
+    const updatable: BundleInfo = { ...BUNDLE, updatable: true }
+    const listVersions = vi.fn(() => Promise.resolve(ok({
+      status: 'listed' as const,
+      installed: '0.16.0',
+      registry: OFFICIAL,
+      attempts: [],
+      versions: [{ version: '0.17.0', tags: ['latest'], prerelease: false, bundle: true }],
+      omitted: 0,
+    })))
+    const { controller, plugins } = bench({
+      listBundles: vi.fn(() => Promise.resolve(ok([updatable]))),
+      listVersions,
+    })
+    controller.startUpdateWatch()
+    await vi.waitFor(() => {
+      expect(updateWatch.getSnapshot().available).toEqual([{ name: 'dsh-better-sidebar', from: '0.16.0', to: '0.17.0' }])
+    })
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith('dsh-better-sidebar', {})
+    // 同一次运行里再启动不会重复问 registry。
+    controller.startUpdateWatch()
+    await Promise.resolve()
+    expect(listVersions).toHaveBeenCalledTimes(1)
+    // 更新完成后的库存读取会把这条从"可更新"里去掉（侧栏红点随之熄灭）。
+    plugins.listBundles.mockResolvedValueOnce(ok([{ ...BUNDLE, updatable: true, version: '0.17.0' }]))
+    await controller.load()
+    expect(updateWatch.getSnapshot().available).toEqual([])
+  })
+
+  it('publishes nothing when the host cannot read the inventory', async () => {
+    resetUpdateWatch()
+    const { controller, plugins } = bench({
+      inventory: vi.fn(() => Promise.resolve(ok({ entries: [], managementAvailable: false }))),
+    })
+    controller.startUpdateWatch()
+    await vi.waitFor(() => { expect(controller.getSnapshot().status).toBe('unavailable') })
+    expect(plugins.listBundles).not.toHaveBeenCalled()
+    expect(updateWatch.getSnapshot().available).toEqual([])
   })
 })
 

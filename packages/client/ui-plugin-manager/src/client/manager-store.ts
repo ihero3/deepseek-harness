@@ -43,6 +43,7 @@ import type { PluginTab } from './tab-ledger.ts'
 import { shortName } from './presentation.ts'
 import { BundleDetailController, type BundleDetailsState } from './detail-store.ts'
 import type { LocaleSnapshot } from '@deepseek-ai/dsh-client-locale/client'
+import { publishAvailableUpdates, type AvailableUpdate } from './update-watch.ts'
 
 /**
  * Read whether a bundle has a pending management action.
@@ -674,6 +675,8 @@ export class PluginManagerController {
   private registryRead: RegistryRead | undefined
   /** A Discover entry chose the dialog's registry; that choice applies to this dialog only and is never remembered. */
   private transientRegistry = false
+  /** The startup version check already started; later calls keep it to one pass per app run. */
+  private watchStarted = false
   /** Bundle detail documents the page shows. */
   readonly details: BundleDetailController
   /** The registry last used from this browser, kept across dialogs and page loads; null until one was used. */
@@ -910,21 +913,67 @@ export class PluginManagerController {
     this.patch({ update: { ...update, steps: [...update.steps, progress.step] } })
   }
 
-  /** Read one package's newer versions; a transport failure reads as an unknown refusal. */
+  /** Read one package's newer versions; a transport failure reads as a network refusal. */
   private async checkVersions(packageName: string): Promise<void> {
     const { versions, update } = this.getSnapshot()
     // A check during the package's update would answer for the version being replaced.
     if (this.disposed || versions[packageName]?.phase === 'checking' || (update?.phase === 'running' && update.packageName === packageName)) return
     this.patchVersions(packageName, { phase: 'checking' })
-    // The generated Remote takes every business argument before its optional signal; `{}` asks the Host's own plan.
-    const answer = await this.ctx.remote.pluginManager.listVersions(packageName, {})
-    const list: PluginVersionList = answer.ok ? answer.value : { status: 'refused', problem: 'unknown', reason: answer.error.message, attempts: [] }
+    let list: PluginVersionList
+    try {
+      // The generated Remote takes every business argument before its optional signal; `{}` asks the Host's own plan.
+      const answer = await this.ctx.remote.pluginManager.listVersions(packageName, {})
+      list = answer.ok ? answer.value : { status: 'refused', problem: 'unknown', reason: answer.error.message, attempts: [] }
+    } catch (error) {
+      // 后台检查没有界面上的人接错误：落成"无法检查"，而不是把面板卡在"正在检查"。
+      list = { status: 'refused', problem: 'network', reason: error instanceof Error ? error.message : String(error), attempts: [] }
+    }
     this.patchVersions(packageName, { phase: 'done', list, checkedAt: Date.now() })
+    this.publishWatch()
   }
 
   /** Check the updatable packages one after another, so one click starts at most one package's registry lookups. */
   private async checkAllVersions(): Promise<void> {
     for (const pkg of this.getSnapshot().packages.filter(item => item.updatable)) await this.checkVersions(pkg.name)
+  }
+
+  /**
+   * Check every updatable package once after startup and publish what the checks found.
+   *
+   * This is what lets the sidebar dot, the overlay toast, and the page banner speak
+   * without the Plugins page ever rendering. It is deliberately quiet: a failed
+   * read or a refused registry lookup publishes nothing and shows no error.
+   */
+  startUpdateWatch(): void {
+    if (this.disposed || this.watchStarted) return
+    this.watchStarted = true
+    void this.watch().catch(() => { /* 后台检查失败保持安静：版本提示不该自己弹错误 */ })
+  }
+
+  private async watch(): Promise<void> {
+    if (this.getSnapshot().status === 'idle') await this.load()
+    if (this.disposed || this.getSnapshot().status !== 'ready') return
+    for (const pkg of this.getSnapshot().packages.filter(item => item.updatable)) {
+      if (this.disposed) return
+      // 一个包的 registry 失败不该让剩下的包失去提示。
+      await this.checkVersions(pkg.name).catch(() => {})
+    }
+    this.publishWatch()
+  }
+
+  /** Publish the updates the current checks describe; the three cues read this one set. */
+  private publishWatch(): void {
+    const { packages, versions } = this.getSnapshot()
+    const available: AvailableUpdate[] = []
+    for (const pkg of packages) {
+      if (!pkg.updatable || pkg.version === undefined) continue
+      const check = versions[pkg.name]
+      if (check?.phase !== 'done') continue
+      const target = updateCandidate(check.list)
+      if (target === undefined || target.version === pkg.version) continue
+      available.push({ name: pkg.name, from: pkg.version, to: target.version })
+    }
+    publishAvailableUpdates(available)
   }
 
   /** Hand the confirmed update to the Host, keep its outcome, then read the package and its versions again. */
@@ -1119,6 +1168,8 @@ export class PluginManagerController {
           packages: sortPackages(bundles.value.map(bundle => packageView(bundle, plugins.value))),
         })
         this.dropStaleVersions()
+        // A bundle that was just updated (or removed) stops being an available update.
+        this.publishWatch()
       } while (this.shouldRerun())
     } finally {
       this.inFlight = undefined

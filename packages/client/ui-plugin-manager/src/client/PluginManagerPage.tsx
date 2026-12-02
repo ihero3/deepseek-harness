@@ -8,7 +8,7 @@
  * the page declares.
  */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { PluginInstallFailureKind, Registry } from '@deepseek-ai/dsh-api-remotes/client'
 import {
@@ -36,6 +36,7 @@ import type { PluginPackageRef, PluginRowRef, PluginsSubject } from './slot-cont
 import type { ConfigPageForm } from './slot-contract.ts'
 import { UpdateDialog, VersionSection } from './versions.tsx'
 import { BundleDetailSection } from './BundleDetailSection.tsx'
+import { updateWatch } from './update-watch.ts'
 import css from './PluginManagerPage.module.css'
 
 /** Full component props assembled by the main slot renderer. */
@@ -1545,6 +1546,8 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
     return { state: form.getSnapshot(), mutate: (ops, revision) => form.mutate(ops, revision) }
   }
   const state = props.usePluginManager(snapshot => snapshot)
+  // 启动检查（或本页刷新）找到的更新数：与侧栏红点、全局 toast 读同一份状态。
+  const watchedUpdates = useSyncExternalStore(updateWatch.subscribe, () => updateWatch.getSnapshot().available.length)
   const ledger = props.useConfigLedger(snapshot => snapshot)
   // What is open; a package that leaves the list (uninstalled) drops back to the cards.
   const view = props.useStore(state => state.view), { setView, setTab } = props.actions
@@ -1724,6 +1727,16 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
                   )
                   : null}
               </header>
+            </div>
+          )
+          : null}
+
+        {/* 主动横幅：不打开插件页也知道有更新（与侧栏红点、一次性 toast 同源）。 */}
+        {showsMainList && watchedUpdates > 0
+          ? (
+            <div className={css.updateBanner} data-plugin-update-banner role="status">
+              <IconInfoOutlineRegular size={14} aria-hidden="true" />
+              <span>{t('updatesAvailable', { count: String(watchedUpdates) })}</span>
             </div>
           )
           : null}
