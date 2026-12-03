@@ -24,6 +24,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // conversation slot augment 引为约束，单独纳入插件编译会在 node_modules 内部
 // 报约束错误，而上游自家 tsconfig.base 也开 skipLibCheck。
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { copyText } from './clipboard.ts'
 import { displayPath, mediaViewFromBlock } from './media-toolview-model.ts'
 import type { MediaPathAction, MediaPathActionRunner } from './path-actions.ts'
@@ -45,28 +46,19 @@ interface MediaToolviewProps {
   quickAdd?: WorkbenchQuickAddRunner | undefined
   /** 宿主账号家目录；用于把保存路径显示成 `~/…`。 */
   home?: string | undefined
-}
-
-/** 工具名 → 卡片标题（自有文案，产品语言为中文）。 */
-const MEDIA_TITLES: Record<string, string> = {
-  generate_video: '生成视频',
-  generate_image: '生成图片',
+  /** Copy shared by the account overlay and this media card. */
+  t: TranslateNS<'threevideo'>
 }
 
 /** 动作反馈的停留时长（毫秒）。 */
 const NOTE_DURATION_MS = 2400
-
-/** 揭示文件所在目录的按钮文案，随宿主桌面平台取名（沿用壳层 data-platform 约定）。 */
-const REVEAL_LABEL = typeof document !== 'undefined' && document.documentElement.dataset.platform === 'darwin'
-  ? '在访达中显示'
-  : '在文件夹中显示'
 
 /**
  * keyed toolview 组件：运行中显示占位行；生成失败显示失败原因（keyed 命中替换
  * 了通用行，原因只有本卡片能交代）；完成后内嵌播放器 + 保存路径行，播放器加载
  * 失败（/outputs 路由不可用等）时保留路径行，用户仍能定位文件。
  */
-export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd, home }: MediaToolviewProps) {
+export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd, home, t }: MediaToolviewProps) {
   const state = mediaViewFromBlock(block)
   const [loadFailed, setLoadFailed] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -78,15 +70,15 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
   }, [])
   useEffect(() => () => { window.clearTimeout(noteTimer.current) }, [])
   const copyPath = useCallback(async (path: string): Promise<void> => {
-    announce(await copyText(path) ? '已复制完整路径' : '复制失败，请手动选中路径复制')
-  }, [announce])
+    announce(await copyText(path) ? t('mediaCopySuccess') : t('mediaCopyFailure'))
+  }, [announce, t])
   const runPathAction = useCallback(async (path: string, action: MediaPathAction): Promise<void> => {
     if (pathAction === undefined) return
     const done = await pathAction(path, action)
     if (!done) {
-      announce(action === 'reveal' ? '未能打开所在文件夹，可复制路径手动打开' : '未能调用系统应用，可复制路径手动打开')
+      announce(action === 'reveal' ? t('mediaRevealFailure') : t('mediaOpenFailure'))
     }
-  }, [pathAction, announce])
+  }, [pathAction, announce, t])
 
   /** 把这张卡片的产物交给工作台（`T6-1`）：登记素材，必要时顺手放进时间轴。 */
   const quickAddToWorkbench = useCallback(async (path: string, intoTimeline: boolean): Promise<void> => {
@@ -94,26 +86,28 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
     const kind = toolName === 'generate_image' ? 'image' as const : 'video' as const
     const result = await quickAdd({ path, kind, intoTimeline })
     if (result === undefined) {
-      announce('工作台没有响应：确认 dsh-image-video 插件已启用')
+      announce(t('mediaWorkbenchUnavailable'))
       return
     }
     announce(intoTimeline
-      ? `${result.created ? '已登记并' : '已在素材里，'}放入时间轴：${result.projectName}`
-      : `${result.created ? '已发送到工作台：' : '工作台里已有这条素材：'}${result.projectName}`)
-  }, [announce, quickAdd, toolName])
+      ? `${t(result.created ? 'mediaWorkbenchRegisteredTimeline' : 'mediaWorkbenchExistingTimeline')}${result.projectName}`
+      : `${t(result.created ? 'mediaWorkbenchRegistered' : 'mediaWorkbenchExisting')}${result.projectName}`)
+  }, [announce, quickAdd, toolName, t])
 
-  const title = MEDIA_TITLES[toolName] ?? toolName
+  const title = toolName === 'generate_video' ? t('mediaVideoTitle')
+    : toolName === 'generate_image' ? t('mediaImageTitle')
+      : toolName
   if (state.kind === 'running') {
     return (
       <div className="dshDesktopMediaTool" data-media-state="running">
-        {title} · 正在生成…
+        {title} · {t('mediaRunning')}
       </div>
     )
   }
   if (state.kind === 'failed') {
     return (
       <div className="dshDesktopMediaTool" data-media-state="failed">
-        {state.reason === undefined ? `${title}失败` : `${title}失败：${state.reason}`}
+        {state.reason === undefined ? `${title} ${t('mediaFailed')}` : `${title} ${t('mediaFailed')}: ${state.reason}`}
       </div>
     )
   }
@@ -126,7 +120,7 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
           className="dshDesktopMediaButton"
           onClick={() => { void copyPath(state.localPath) }}
         >
-          复制路径
+          {t('mediaCopyPath')}
         </button>
         {quickAdd === undefined
           ? null
@@ -138,7 +132,7 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
                   data-workbench-quick-add="attach"
                   onClick={() => { void quickAddToWorkbench(state.localPath, false) }}
                 >
-                  发送到工作台
+                  {t('mediaWorkbenchAttach')}
                 </button>
                 <button
                   type="button"
@@ -146,7 +140,7 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
                   data-workbench-quick-add="timeline"
                   onClick={() => { void quickAddToWorkbench(state.localPath, true) }}
                 >
-                  放入时间轴
+                  {t('mediaWorkbenchTimeline')}
                 </button>
               </>
             )}
@@ -157,7 +151,7 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
                 className="dshDesktopMediaButton"
                 onClick={() => { openFile(state.localPath) }}
               >
-                在侧边栏打开
+                {t('mediaOpenInSidebar')}
               </button>
             )
           : (
@@ -167,14 +161,14 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
                   className="dshDesktopMediaButton"
                   onClick={() => { void runPathAction(state.localPath, 'reveal') }}
                 >
-                  {REVEAL_LABEL}
+                  {t(document.documentElement.dataset.platform === 'darwin' ? 'mediaRevealMac' : 'mediaRevealOther')}
                 </button>
                 <button
                   type="button"
                   className="dshDesktopMediaButton"
                   onClick={() => { void runPathAction(state.localPath, 'open') }}
                 >
-                  用系统应用打开
+                  {t('mediaOpenInSystem')}
                 </button>
               </>
             )}
@@ -185,7 +179,7 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
   if (state.kind !== 'media' || loadFailed) {
     return (
       <div className="dshDesktopMediaTool" data-media-state="unavailable">
-        <span>{state.kind === 'media' ? `${title}结果无法在对话内预览` : `${title}结果已保存到本地 outputs 目录`}</span>
+        <span>{title} {t(state.kind === 'media' ? 'mediaUnavailable' : 'mediaMissingPath')}</span>
         {pathRow}
       </div>
     )
@@ -206,7 +200,7 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
         : (
             <img
               className="dshDesktopMediaPlayer"
-              alt={state.prompt ?? '生成的图片'}
+              alt={state.prompt ?? t('mediaImageAlt')}
               src={state.src}
               onError={() => { setLoadFailed(true) }}
             />
@@ -224,13 +218,22 @@ export function MediaToolview({ toolName, block, openFile, pathAction, quickAdd,
  */
 export function applyMediaToolviews(ctx: ClientContext): void {
   ctx.slots.inject('tool.call.toolview', function* () {
-    // 每次渲染现读 Remote：Remote 装配晚于本插件挂载时，卡片下一次渲染即拿到路径动作。
-    // 每次渲染现读：Remote/连接装配晚于本插件挂载时，卡片下一次渲染即拿到动作
+    // Remote/连接装配可能晚于本插件挂载，注入函数在卡片渲染时再读取它们。
     const inject = (): {
       pathAction: MediaPathActionRunner | undefined
       quickAdd: WorkbenchQuickAddRunner | undefined
     } => ({ pathAction: mediaPathAction(ctx), quickAdd: workbenchQuickAdd(ctx) })
-    yield ctx.slots.register({ name: 'tool.call.toolview', key: 'generate_video', inject }, MediaToolview)
-    yield ctx.slots.register({ name: 'tool.call.toolview', key: 'generate_image', inject }, MediaToolview)
+    yield ctx.slots.register({
+      name: 'tool.call.toolview',
+      key: 'generate_video',
+      locale: 'threevideo',
+      inject,
+    }, MediaToolview)
+    yield ctx.slots.register({
+      name: 'tool.call.toolview',
+      key: 'generate_image',
+      locale: 'threevideo',
+      inject,
+    }, MediaToolview)
   })
 }

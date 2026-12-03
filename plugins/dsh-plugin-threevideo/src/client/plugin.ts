@@ -40,7 +40,6 @@
  */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-connection/client'
@@ -66,6 +65,7 @@ export const inject = ['slots', 'locale', 'connection']
  * @param ctx - browser Cordis context.
  */
 export function apply(ctx: ClientContext): void {
+  ctx.effect(() => ctx.locale.register('threevideo', threevideoLocale), 'threevideo: account dictionaries')
   // --- Styles ---
   ctx.effect(() => installThreevideoStyles(), 'threevideo: owned styles')
 
@@ -82,19 +82,13 @@ export function apply(ctx: ClientContext): void {
 
   // --- Sidebar foot: the account chip owns the settings launcher seat ---
   ctx.effect(() => {
-    const disposeLocale = ctx.locale.register('threevideo', threevideoLocale)
-    const disposeSlot = ctx.slots.inject('settings.launcher', () =>
-      ctx.slots.register({
-        name: 'settings.launcher',
-        locale: 'threevideo',
-        inject: () => ({
-          connection: ctx.get('connection')!,
-        }),
-      }, ThreevideoAuthUI))
-    return () => {
-      void disposeSlot()
-      disposeLocale()
-    }
+    return ctx.slots.inject('settings.launcher', () => ctx.slots.register({
+      name: 'settings.launcher',
+      locale: 'threevideo',
+      inject: () => ({
+        connection: ctx.get('connection')!,
+      }),
+    }, ThreevideoAuthUI))
   }, 'threevideo: account chip')
 
   // --- Blank-session hero brand row ---

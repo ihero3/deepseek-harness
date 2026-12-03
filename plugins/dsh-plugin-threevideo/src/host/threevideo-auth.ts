@@ -6,9 +6,9 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { withTransientRetry } from './retry-policy.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { credentialKey, credentialRef } from '@deepseek-ai/dsh-credentials'
+import { createThreevideoRpc } from './rpc.ts'
 
 // Threevideo API base URL from official site
 export const THREEVIDEO_BASE_URL = 'https://www.threevideo.com'
@@ -31,12 +31,6 @@ export const THREEVIDEO_PROVIDER = 'threevideo'
 // Default model selected after sign-in.
 export const THREEVIDEO_DEFAULT_MODEL = 'deepseek-v4-pro'
 
-/**
- * New-repo correction: the old rc.2 line exported a `settingsNamespace()`
- * helper and `SettingsNamespace` branded type from `@deepseek-ai/dsh-settings`.
- * Neither exists in the new 0.1.6-alpha.2 surface — namespace strings are
- * passed as plain strings directly.
- */
 const LLM_PI_AI_NS = 'llm-pi-ai'
 const AGENT_DEFAULT_MODEL_NS = 'agent-default-model'
 
@@ -101,17 +95,11 @@ export type ThreevideoProfileResponse =
     needsReauth: boolean
   }
 
-/** Copy invite link to clipboard request. */
-export interface ThreevideoCopyInviteRequest {}
-
 /** Copy invite link response. */
 export interface ThreevideoCopyInviteResponse {
   link: string
   copied: true
 }
-
-/** Logout request. */
-export interface ThreevideoLogoutRequest {}
 
 /** Logout response. */
 export interface ThreevideoLogoutResponse {
@@ -262,18 +250,12 @@ function asSelectModelRequest(payload: unknown): ThreevideoSelectModelRequest {
   return { model: payload.model }
 }
 
-function asEmptyRequest(payload: unknown): void {
-  if (!isRecord(payload) && payload !== undefined) {
-    throw new Error('Invalid request payload')
-  }
-}
-
 /** Standard Threevideo API response envelope (matches Go backend). */
 interface ThreevideoApiEnvelope<T> {
   /** 0 on success; a numeric status or a symbolic code (`INVALID_TOKEN`) on failure. */
-  code: number | string
-  message: string
-  data: T
+  readonly code: number | string
+  readonly message: string
+  readonly data: T
 }
 
 // --- Raw (snake_case) response shapes from the Threevideo Go backend ---
@@ -489,8 +471,7 @@ export function createThreevideoAuthHandler(ctx: Context) {
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }
-    // 上游偶发 502/429/流中断不该一次就失败：3~6 次退避重试（见 retry-policy.ts）
-    const resp = await withTransientRetry(() => fetch(url, options), { attempts: 4 })
+    const resp = await fetch(url, options)
     if (!resp.ok) {
       const failure = await readFailureBody(resp)
       throw new ThreevideoApiError(
@@ -583,8 +564,8 @@ export function createThreevideoAuthHandler(ctx: Context) {
       try {
         await persistSession()
       } catch (persistError) {
-        // The renewed grant works for this process; a restart then falls back to
-        // the retired token and asks for a sign-in.
+        // The renewed grant works for this process; after a restart the
+        // previous persisted token may be retired, so sign-in may be required again.
         ctx.logger.warn('threevideo-auth: could not persist the renewed grant', persistError)
       }
       ctx.logger.info('threevideo-auth: renewed the access token')
@@ -880,229 +861,158 @@ export function createThreevideoAuthHandler(ctx: Context) {
     ctx.logger.info('threevideo-auth: cleared Threevideo model routes and default model')
   }
 
-  /**
-   * Handler entry point called by RPC.
-   *
-   * All cases are wrapped in try-catch so that API errors are returned as
-   * structured RPC error responses ({ ok: false, error }) instead of
-   * propagating as uncaught HTTP 500s.
-   */
-  const handler: ConnectionRpcHandler = async (
-    endpoint,
-    payload: unknown,
-    signal,
-  ) => {
-    void signal
+  async function login(request: unknown): Promise<ThreevideoLoginResponse> {
+    const { email, password, turnstileToken } = asLoginRequest(request)
+    ctx.logger.info(`threevideo-auth: login attempt for ${email}`)
+    const loginData = await apiExchange<RawLoginEnvelope>(
+      '/auth/login',
+      'POST',
+      { email, password, turnstile_token: turnstileToken },
+      undefined,
+    )
+    storedState = {
+      accessToken: loginData.access_token,
+      refreshToken: loginData.refresh_token || '',
+      profile: mapUser(loginData.user),
+      affCode: '',
+      apiKey: '',
+    }
+    setExpiryFromLifetime(storedState, loginData.expires_in)
+    renewalExhausted = false
+
+    const { profile, affCode } = await fetchProfileAndAffiliate()
+    storedState.profile = profile
+    storedState.affCode = affCode
+
+    let apiKey: string | null = null
     try {
-      // A restart resumes the account: the stored grant is read back before any
-      // endpoint treats the caller as signed out.
-      await restoreSession()
-      switch (endpoint) {
-        case 'login': {
-          const { email, password, turnstileToken } = asLoginRequest(payload)
-
-          // Step 1: login to Threevideo backend.
-          ctx.logger.info(`threevideo-auth: login attempt for ${email}`)
-          const loginData = await apiExchange<RawLoginEnvelope>(
-            '/auth/login',
-            'POST',
-            { email, password, turnstile_token: turnstileToken },
-            undefined,
-          )
-
-          storedState = {
-            accessToken: loginData.access_token,
-            refreshToken: loginData.refresh_token || '',
-            profile: mapUser(loginData.user),
-            affCode: '',
-            apiKey: '',
-          }
-          setExpiryFromLifetime(storedState, loginData.expires_in)
-          renewalExhausted = false
-
-          // Step 2: get full profile + affiliate code.
-          const { profile, affCode } = await fetchProfileAndAffiliate()
-          storedState.profile = profile
-          storedState.affCode = affCode
-
-          // Step 3: ensure API key exists, get the key.
-          let apiKey: string | null = null
-          try {
-            apiKey = await ensureApiKeyExists()
-            if (apiKey) {
-              storedState.apiKey = apiKey
-              await injectApiKeyToCredentials(apiKey)
-              await configureModelRoutes(apiKey)
-            }
-          } catch (apiKeyError) {
-            // Non-fatal: the user is authenticated, they just don't have an
-            // API key yet. Surface a warning but still return success.
-            ctx.logger.warn('threevideo-auth: API key provisioning failed (non-fatal)', apiKeyError)
-          }
-
-          try {
-            await persistSession()
-          } catch (persistError) {
-            // Non-fatal: the session works in this process but will not survive
-            // a restart.
-            ctx.logger.warn('threevideo-auth: could not persist the session', persistError)
-          }
-
-          ctx.logger.info(`threevideo-auth: login successful for ${email}`)
-          return {
-            ok: true,
-            value: {
-              success: true,
-              accessToken: storedState.accessToken,
-              apiKey,
-              profile,
-              affCode,
-            } satisfies ThreevideoLoginResponse,
-          }
-        }
-
-        case 'getProfile': {
-          asEmptyRequest(payload)
-          const state = storedState
-          if (state === null) {
-            return { ok: true, value: { signedIn: false } satisfies ThreevideoProfileResponse }
-          }
-          // A grant that was never retired answers from the backend. Anything
-          // else — an unreachable backend, a retired refresh token — answers
-          // from the stored grant instead: the account block stays put and the
-          // injected API key keeps generating, so only a rejected grant asks for
-          // a sign-in and only through `needsReauth`.
-          try {
-            const { profile, affCode } = await fetchProfileAndAffiliate()
-            state.profile = profile
-            state.affCode = affCode
-            return {
-              ok: true,
-              value: {
-                signedIn: true,
-                profile,
-                balance: profile.balance,
-                affCode,
-                hasApiKey: state.apiKey !== '',
-                stale: false,
-                needsReauth: false,
-              } satisfies ThreevideoProfileResponse,
-            }
-          } catch (error) {
-            if (!isUnauthorized(error) && !renewalExhausted) {
-              ctx.logger.warn('threevideo-auth: profile refresh failed; answering from the stored grant', error)
-            }
-            return {
-              ok: true,
-              value: {
-                signedIn: true,
-                profile: state.profile,
-                balance: state.profile.balance,
-                affCode: state.affCode,
-                hasApiKey: state.apiKey !== '',
-                stale: true,
-                needsReauth: renewalExhausted,
-              } satisfies ThreevideoProfileResponse,
-            }
-          }
-        }
-
-        case 'copyInviteLink': {
-          asEmptyRequest(payload)
-          if (!storedState?.affCode) {
-            throw new Error('No affiliate code available')
-          }
-          const link = `${THREEVIDEO_BASE_URL}/register?aff=${encodeURIComponent(storedState.affCode)}`
-          return {
-            ok: true,
-            value: {
-              link,
-              copied: true,
-            } satisfies ThreevideoCopyInviteResponse,
-          }
-        }
-
-        case 'logout': {
-          asEmptyRequest(payload)
-          // Deleting the record can fail; failing the request keeps this session
-          // and the stored grant consistent.
-          await forgetSession()
-          storedState = null
-          renewalExhausted = false
-          const credentials = ctx.get('credentials')
-          if (credentials !== undefined) {
-            await credentials.set(THREEVIDEO_API_KEY_REF, '')
-          }
-          await clearModelConfiguration()
-          return { ok: true, value: { success: true } satisfies ThreevideoLogoutResponse }
-        }
-
-        case 'getModels': {
-          asEmptyRequest(payload)
-          if (!storedState) {
-            throw new Error('Not authenticated')
-          }
-          // Prefer the live key; fall back to the static catalog when the key
-          // is still being provisioned or the endpoint refuses the key. This
-          // keeps the model picker usable instead of showing a greyed-out
-          // dropdown while the backend catches up.
-          const models = storedState.apiKey
-            ? await fetchSupportedModels(storedState.apiKey)
-            : fallbackModels()
-          const defaultModel = THREEVIDEO_DEFAULT_MODEL
-          const sorted = models.sort((a, b) => {
-            if (a.id === defaultModel) return -1
-            if (b.id === defaultModel) return 1
-            if (a.id.startsWith('deepseek-v4')) return -1
-            return a.id.localeCompare(b.id)
-          })
-          return {
-            ok: true,
-            value: { models: sorted, defaultModel } satisfies ThreevideoGetModelsResponse,
-          }
-        }
-
-        case 'selectModel': {
-          // NEW in the new-repo port: the old rc.2 client called
-          // `connection.api.sessions.selectModel()` which does not exist in
-          // 0.1.6-alpha.2. We instead persist the default model selection
-          // through the host agentDefaultModel service.
-          const { model } = asSelectModelRequest(payload)
-          const agentDefaultModel = ctx.get('agentDefaultModel')
-          if (agentDefaultModel === undefined) {
-            throw new Error('agentDefaultModel service not available')
-          }
-          await agentDefaultModel.saveSelection({ provider: THREEVIDEO_PROVIDER, model })
-          if (storedState) {
-            ctx.logger.info(`threevideo-auth: default model set to ${model}`)
-          }
-          return {
-            ok: true,
-            value: {
-              success: true,
-              provider: THREEVIDEO_PROVIDER,
-              model,
-            } satisfies ThreevideoSelectModelResponse,
-          }
-        }
-
-        default:
-          throw new Error(`Unknown endpoint: ${endpoint}`)
+      apiKey = await ensureApiKeyExists()
+      if (apiKey !== null) {
+        storedState.apiKey = apiKey
+        await injectApiKeyToCredentials(apiKey)
+        await configureModelRoutes(apiKey)
       }
     } catch (error) {
-      // Catch all errors and return them as structured RPC error responses
-      // so the client sees a meaningful message instead of "HTTP 500".
-      const message = error instanceof Error ? error.message : String(error)
-      ctx.logger.error(`threevideo-auth: RPC "${endpoint}" failed: ${message}`)
+      ctx.logger.warn('threevideo-auth: API key provisioning failed (non-fatal)', error)
+    }
+
+    try {
+      await persistSession()
+    } catch (error) {
+      ctx.logger.warn('threevideo-auth: could not persist the session', error)
+    }
+    ctx.logger.info(`threevideo-auth: login successful for ${email}`)
+    return {
+      success: true,
+      accessToken: storedState.accessToken,
+      apiKey,
+      profile,
+      affCode,
+    }
+  }
+
+  async function getProfile(): Promise<ThreevideoProfileResponse> {
+    const state = storedState
+    if (state === null) return { signedIn: false }
+    try {
+      const { profile, affCode } = await fetchProfileAndAffiliate()
+      state.profile = profile
+      state.affCode = affCode
       return {
-        ok: false,
-        error: { code: 'internal' as const, message, details: {} },
+        signedIn: true,
+        profile,
+        balance: profile.balance,
+        affCode,
+        hasApiKey: state.apiKey !== '',
+        stale: false,
+        needsReauth: false,
+      }
+    } catch (error) {
+      if (!isUnauthorized(error) && !renewalExhausted) {
+        ctx.logger.warn('threevideo-auth: profile refresh failed; answering from the stored grant', error)
+      }
+      return {
+        signedIn: true,
+        profile: state.profile,
+        balance: state.profile.balance,
+        affCode: state.affCode,
+        hasApiKey: state.apiKey !== '',
+        stale: true,
+        needsReauth: renewalExhausted,
       }
     }
   }
 
-  return {
-    handler,
-    getStoredState: () => storedState,
+  async function copyInviteLink(): Promise<ThreevideoCopyInviteResponse> {
+    if (!storedState?.affCode) throw new Error('No affiliate code available')
+    return {
+      link: `${THREEVIDEO_BASE_URL}/register?aff=${encodeURIComponent(storedState.affCode)}`,
+      copied: true,
+    }
   }
+
+  async function logout(): Promise<ThreevideoLogoutResponse> {
+    // Logout starts with the durable grant: if deletion fails, the in-memory
+    // account and the next-boot account still agree.
+    await forgetSession()
+    storedState = null
+    renewalExhausted = false
+    const credentials = ctx.get('credentials')
+    if (credentials !== undefined) await credentials.set(THREEVIDEO_API_KEY_REF, '')
+    await clearModelConfiguration()
+    return { success: true }
+  }
+
+  async function getModels(): Promise<ThreevideoGetModelsResponse> {
+    const state = storedState
+    if (state === null) throw new Error('Not authenticated')
+    const models = state.apiKey === '' ? fallbackModels() : await fetchSupportedModels(state.apiKey)
+    const defaultModel = THREEVIDEO_DEFAULT_MODEL
+    models.sort((left, right) => {
+      if (left.id === defaultModel) return -1
+      if (right.id === defaultModel) return 1
+      if (left.id.startsWith('deepseek-v4')) return -1
+      return left.id.localeCompare(right.id)
+    })
+    return { models, defaultModel }
+  }
+
+  async function selectModel(request: unknown): Promise<ThreevideoSelectModelResponse> {
+    const { model } = asSelectModelRequest(request)
+    const agentDefaultModel = ctx.get('agentDefaultModel')
+    if (agentDefaultModel === undefined) throw new Error('agentDefaultModel service not available')
+    await agentDefaultModel.saveSelection({ provider: THREEVIDEO_PROVIDER, model })
+    if (storedState !== null) ctx.logger.info(`threevideo-auth: default model set to ${model}`)
+    return { success: true, provider: THREEVIDEO_PROVIDER, model }
+  }
+
+  const dispatch = async (endpoint: string, payload: unknown): Promise<unknown> => {
+    switch (endpoint) {
+      case 'login':
+        return login(asLoginRequest(payload))
+      case 'getProfile':
+        return getProfile()
+      case 'copyInviteLink':
+        return copyInviteLink()
+      case 'logout':
+        return logout()
+      case 'getModels':
+        return getModels()
+      case 'selectModel':
+        return selectModel(asSelectModelRequest(payload))
+      default:
+        throw new Error(`Unknown endpoint: ${endpoint}`)
+    }
+  }
+  const route = createThreevideoRpc(dispatch, (endpoint, error) => {
+    const message = error instanceof Error ? error.message : String(error)
+    ctx.logger.error(`threevideo-auth: RPC "${endpoint}" failed: ${message}`)
+  })
+
+  const handler: ConnectionRpcHandler = async (endpoint, payload) => {
+    await restoreSession()
+    return route(endpoint, payload)
+  }
+
+  return { handler }
 }

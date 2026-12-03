@@ -20,10 +20,11 @@ export type MediaViewState =
  * 从工具调用块推导媒体视图状态。
  * 未结算（RunningToolCall，无 kind 字段）→ running；已结算且 isError 为真 →
  * failed（带首行原因，keyed toolview 替换了通用行，原因只有本卡片能交代）；
- * 已结算且 meta 携带非空 localPath 字符串 → media（src 指向 /outputs/<文件名>）；
+ * 已结算且 meta 携带非空 localPath 字符串 → media（src 指向 `/outputs/<文件名>`）；
  * 其余（历史会话无 meta、meta 结构不符）→ unavailable，由组件回退文件行展示。
  * @param block - 上游工具调用块（unknown，结构未知），按 `in` 收窄探测
  *   kind/isError/meta，避免对上游判别联合做强类型约束（RunningToolCall 无公共字段）。
+ * @returns 工具调用的媒体显示状态。
  */
 export function mediaViewFromBlock(block: unknown): MediaViewState {
   if (typeof block !== 'object' || block === null) return { kind: 'running' }

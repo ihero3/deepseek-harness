@@ -193,13 +193,20 @@ const MODE_KEYS: Record<MediaMode, ComposerMediaLocaleKey> = {
   video: 'tabVideo',
 }
 
-/** 读取当前运行时覆盖值；webServer 未挂载（非桌面宿主）时返回 undefined。 */
+/**
+ * Read current runtime overrides once when the composer mounts.
+ * @returns the merged defaults, or undefined when the defaults route is unavailable.
+ */
 async function readDefaults(): Promise<DefaultsView | undefined> {
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => { controller.abort() }, 5_000)
   try {
-    const res = await fetch(DEFAULTS_ROUTE)
+    const res = await fetch(DEFAULTS_ROUTE, { signal: controller.signal })
     return res.ok ? (await res.json() as DefaultsView) : undefined
   } catch {
     return undefined
+  } finally {
+    window.clearTimeout(timeout)
   }
 }
 
@@ -297,20 +304,15 @@ function ComposerMediaTabs(props: ComposerMediaTabsProps) {
 
   // 挂载时回显 host 端合并视图（运行时覆盖 ?? settings 持久默认，其他入口写入的也能看到）
   useEffect(() => {
-    let cancelled = false
-    readDefaults().then((view) => {
-      if (cancelled || view === undefined) return
+    void readDefaults().then((view) => {
+      if (view === undefined) return
       setMode(view.mediaMode ?? 'text')
-      setImage({
-        size: view.imageSize ?? '',
-        style: view.imageStyle ?? '',
-      })
+      setImage({ size: view.imageSize ?? '', style: view.imageStyle ?? '' })
       setVideo({
         aspect: view.videoAspectRatio ?? '',
-        duration: view.videoDuration === null || view.videoDuration === undefined ? '' : String(view.videoDuration),
+        duration: view.videoDuration == null ? '' : String(view.videoDuration),
       })
-    }).catch(() => {})
-    return () => { cancelled = true }
+    })
   }, [])
 
   // 外层快照 + POST 响应回写：host 返回「运行时覆盖 ?? settings 持久默认」合并

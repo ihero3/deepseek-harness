@@ -149,6 +149,7 @@ export function ThreevideoAuthUI({ connection, wide, t, openSettings }: Threevid
 
   /** Current session for callbacks whose dependencies must not change with it. */
   const sessionRef = useRef<typeof session>(null)
+  const noticeTimer = useRef<number | undefined>(undefined)
 
   const applySession = useCallback((next: typeof session) => {
     sessionRef.current = next
@@ -159,9 +160,11 @@ export function ThreevideoAuthUI({ connection, wide, t, openSettings }: Threevid
 
   const showNotice = useCallback((message: string) => {
     setNotice(message)
-    const timer = setTimeout(() => setNotice(null), 2600)
-    return () => clearTimeout(timer)
+    window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => { setNotice(null) }, 2600)
   }, [])
+
+  useEffect(() => () => { window.clearTimeout(noticeTimer.current) }, [])
 
   /**
    * Ask the host for the account block.
