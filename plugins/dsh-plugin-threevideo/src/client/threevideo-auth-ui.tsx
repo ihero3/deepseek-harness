@@ -18,6 +18,18 @@ import { ThreevideoIcon } from './threevideo-logo.tsx'
 /** The host-registered RPC channel (see src/host/plugin.ts). */
 const CHANNEL = '/threevideo-auth'
 
+/**
+ * Cross-plugin auth-change signal: the dsh-image-video workbench shares the same
+ * threevideo grant record and runs in the same page, so either side sign-in or
+ * sign-out dispatches this window event and the other side re-pulls its state.
+ * Keep in sync with dsh-image-video's `src/client/auth/auth-events.ts`.
+ */
+const AUTH_CHANGED_EVENT = 'dsh-threevideo-auth-changed'
+
+function notifyAuthChanged(): void {
+  window.dispatchEvent(new Event(AUTH_CHANGED_EVENT))
+}
+
 /** Popover width, mirrored by `.trAuthDialog` in styles.ts. */
 const DIALOG_WIDTH = 300
 
@@ -208,6 +220,16 @@ export function ThreevideoAuthUI({ connection, wide, t, openSettings }: Threevid
     void refreshSession()
   }, [refreshSession])
 
+  // The sibling dsh-image-video workbench shares the same grant record: when it
+  // signs in or out, re-pull ours so the pill follows without waiting for focus.
+  useEffect(() => {
+    const onAuthChanged = (): void => {
+      void refreshSession()
+    }
+    window.addEventListener(AUTH_CHANGED_EVENT, onAuthChanged)
+    return () => { window.removeEventListener(AUTH_CHANGED_EVENT, onAuthChanged) }
+  }, [refreshSession])
+
   const handleLogin = useCallback(async () => {
     if (!email || !password) {
       setError(t('enterCredentials'))
@@ -222,6 +244,7 @@ export function ThreevideoAuthUI({ connection, wide, t, openSettings }: Threevid
       setPassword('')
       setReauth(false)
       await refreshSession()
+      notifyAuthChanged()
       showNotice(t('loggedInNotice'))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -241,6 +264,7 @@ export function ThreevideoAuthUI({ connection, wide, t, openSettings }: Threevid
       applySession(null)
       setHealth('active')
       setOpen(false)
+      notifyAuthChanged()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {

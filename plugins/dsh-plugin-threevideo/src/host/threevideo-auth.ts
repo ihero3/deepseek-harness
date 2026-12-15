@@ -7,7 +7,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
-import { credentialKey, credentialRef } from '@deepseek-ai/dsh-credentials'
+import { credentialKey, credentialRef, type CredentialKey } from '@deepseek-ai/dsh-credentials'
 import { createThreevideoRpc } from './rpc.ts'
 
 // Threevideo API base URL from official site
@@ -441,6 +441,60 @@ export function createThreevideoAuthHandler(ctx: Context) {
     if (credentials === undefined) return
     await credentials.deleteRecord(THREEVIDEO_SESSION_KEY)
   }
+
+  /**
+   * The session record is shared with the dsh-image-video plugin (the workbench's
+   * right-side account chip + cloud sync). When that plugin signs in, out, or
+   * refreshes the token, it writes the same record and broadcasts
+   * `credentials/record-updated`. Re-read it here so the left-side account pill
+   * follows along instead of showing a stale "Sign in".
+   *
+   * Update the existing state object in place: in-flight requests hold a
+   * reference to it, and `performRenewal` mutates its fields directly.
+   */
+  async function syncFromCredentialSeam(): Promise<void> {
+    const credentials = ctx.get('credentials')
+    if (credentials === undefined) return
+    try {
+      const record = await credentials.readRecord(THREEVIDEO_SESSION_KEY)
+      const restored = record?.kind === 'grant' ? asStoredState(record.payload) : undefined
+      if (restored === undefined) {
+        if (storedState !== null) {
+          storedState = null
+          renewalExhausted = false
+          restoreRun = null
+          ctx.logger.info('threevideo-auth: session cleared by credential seam (signed out elsewhere)')
+        }
+        return
+      }
+      if (storedState === null) {
+        storedState = restored
+        renewalExhausted = false
+        restoreRun = null
+        ctx.logger.info('threevideo-auth: session synced from credential seam (signed in elsewhere)')
+        return
+      }
+      // Same account, possibly newer tokens: update in place, keeping the object identity
+      // that in-flight requests and renewals already hold.
+      if (storedState.accessToken !== restored.accessToken || storedState.refreshToken !== restored.refreshToken) {
+        storedState.accessToken = restored.accessToken
+        storedState.refreshToken = restored.refreshToken
+        if (restored.expiresAt === undefined) delete storedState.expiresAt
+        else storedState.expiresAt = restored.expiresAt
+        storedState.apiKey = restored.apiKey
+        storedState.affCode = restored.affCode
+        storedState.profile = restored.profile
+        renewalExhausted = false
+        ctx.logger.info('threevideo-auth: tokens synced from credential seam')
+      }
+    } catch (error) {
+      ctx.logger.warn('threevideo-auth: could not sync session from credential seam', error)
+    }
+  }
+
+  ctx.on('credentials/record-updated', (key: CredentialKey) => {
+    if (String(key) === String(THREEVIDEO_SESSION_KEY)) void syncFromCredentialSeam()
+  })
 
   /**
    * Make an authenticated request to Threevideo backend.
@@ -1011,6 +1065,9 @@ export function createThreevideoAuthHandler(ctx: Context) {
 
   const handler: ConnectionRpcHandler = async (endpoint, payload) => {
     await restoreSession()
+    // Align with the shared credential record first: the sibling workbench may
+    // have just signed in/out and its record-updated event may not have run yet.
+    await syncFromCredentialSeam()
     return route(endpoint, payload)
   }
 

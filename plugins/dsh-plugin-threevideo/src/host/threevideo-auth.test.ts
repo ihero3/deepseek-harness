@@ -72,18 +72,22 @@ function boot(
   if (stored !== undefined) {
     records.set(SESSION_KEY, { kind: 'grant', payload: stored })
   }
+  const ctx = new Context()
+  // Real credentials service broadcasts record-updated on writes; mirror it so the
+  // shared-seam follow tests exercise the same event path the host uses.
+  const emitChanged = (key: CredentialKey) => { void ctx.emit('credentials/record-updated' as never, key as never) }
   const credentials = {
     readRecord: async (key: CredentialKey) => records.get(key),
     modifyRecord: async (key: CredentialKey, update: (current: CredentialRecord | undefined) => Promise<CredentialRecord>) => {
       const next = await update(records.get(key))
       records.set(key, next)
+      emitChanged(key)
       return next
     },
-    deleteRecord: async (key: CredentialKey) => { records.delete(key) },
+    deleteRecord: async (key: CredentialKey) => { records.delete(key); emitChanged(key) },
     set: async () => {},
   }
 
-  const ctx = new Context()
   ctx.provide('credentials', credentials)
   ctx.provide('logger', { info: () => {}, warn: () => {}, error: () => {} })
 
@@ -115,6 +119,12 @@ function boot(
     storedGrant: (): ThreevideoStoredState | undefined => {
       const record = records.get(SESSION_KEY)
       return record?.kind === 'grant' ? record.payload as ThreevideoStoredState : undefined
+    },
+    /** Simulate the sibling plugin writing/removing the shared credential record. */
+    writeShared: async (record: CredentialRecord | undefined) => {
+      if (record === undefined) await credentials.deleteRecord(SESSION_KEY)
+      else await credentials.modifyRecord(SESSION_KEY, async () => record)
+      await new Promise(r => setTimeout(r, 30))
     },
     fetchMock,
   }
@@ -231,4 +241,26 @@ describe('threevideo account persistence', () => {
     // The rotation carried no refresh token: the stored one stays in place.
     expect(session.storedGrant()?.refreshToken).toBe('refresh-live')
   })
+  it('follows a sign-in written to the shared credential record by the sibling plugin', async () => {
+    const session = boot(undefined, {
+      '/auth/me': () => { throw new Error('offline') },
+      '/user/aff': () => { throw new Error('offline') },
+    })
+    expect(await session.call('getProfile')).toMatchObject({ signedIn: false })
+    await session.writeShared({ kind: 'grant', payload: grant })
+    expect(await session.call('getProfile')).toMatchObject({ signedIn: true })
+    expect(session.storedGrant()?.profile.email).toBe('user@example.com')
+  })
+
+  it('follows a sign-out (record removed) written by the sibling plugin', async () => {
+    const session = boot(grant, {
+      '/auth/me': () => { throw new Error('offline') },
+      '/user/aff': () => { throw new Error('offline') },
+    })
+    expect(await session.call('getProfile')).toMatchObject({ signedIn: true })
+    await session.writeShared(undefined)
+    expect(await session.call('getProfile')).toMatchObject({ signedIn: false })
+    expect(session.storedGrant()).toBeUndefined()
+  })
+
 })
