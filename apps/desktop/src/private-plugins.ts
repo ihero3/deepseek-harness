@@ -11,7 +11,7 @@ import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
-import { PRIVATE_PLUGIN_NAMES } from './plugin-directories.ts'
+import { PRIVATE_PLUGIN_NAMES, resolvePrivatePluginDir } from './plugin-directories.ts'
 
 export { PRIVATE_PLUGIN_NAMES }
 
@@ -91,21 +91,24 @@ export function readPrivatePluginEntries(
 /**
  * Copy each private plugin's built package into the target dsh node_modules.
  *
- * @param pluginsRoot - Workspace `plugins/` directory.
+ * @param pluginsRoot - Workspace `plugins/` directory, or the ordered candidate roots produced by
+ *   {@link privatePluginRoots} so an external `dsh-image-video` checkout resolves like `build:plugins`.
  * @param targetNodeModules - The prepared dsh runtime node_modules directory.
  * @param expectedVersion - Release version every plugin must declare.
  * @returns The materialized plugins with their resolved entry paths.
  */
 export function materializePrivatePlugins(
-  pluginsRoot: string,
+  pluginsRoot: string | readonly string[],
   targetNodeModules: string,
   expectedVersion: string,
 ): MaterializedPrivatePlugin[] {
+  const pluginsRoots = typeof pluginsRoot === 'string' ? [pluginsRoot] : pluginsRoot
   const materialized: MaterializedPrivatePlugin[] = []
   for (const name of PRIVATE_PLUGIN_NAMES) {
-    const sourceDir = join(pluginsRoot, name)
-    if (!existsSync(sourceDir)) {
-      throw new Error(`desktop private plugins: source directory ${sourceDir} does not exist`)
+    const sourceDir = resolvePrivatePluginDir(name, pluginsRoots)
+    if (sourceDir === undefined) {
+      const candidates = pluginsRoots.map(root => join(root, name)).join(', ')
+      throw new Error(`desktop private plugins: source directory ${candidates} does not exist`)
     }
     const { hostEntry, clientEntry } = readPrivatePluginEntries(sourceDir, name, expectedVersion)
     for (const file of PLUGIN_RUNTIME_FILES) {

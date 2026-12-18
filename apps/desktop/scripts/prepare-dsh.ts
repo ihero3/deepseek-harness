@@ -35,8 +35,13 @@ import {
 import { desktopTargetPlatform, resolveDesktopBuildTarget, resolveDesktopTargetBuildPaths } from './desktop-build-paths.mjs'
 import { desktopRuntimeFileExclusion } from './runtime-file-policy.ts'
 import { selectOfficeEngine } from '../../../scripts/libreoffice-packages.mjs'
+// Fork (FORK-FEATURES.md R06): private product plugins join the sealed dsh runtime before
+// the descriptor is written, so the packaged profile bundles resolve offline.
+import { privatePluginRoots } from '../src/plugin-directories.ts'
+import { materializePrivatePlugins, verifyPrivatePluginHostImports } from '../src/private-plugins.ts'
 
 const APP_ROOT = resolve(import.meta.dirname, '..')
+const REPOSITORY_ROOT = resolve(APP_ROOT, '..', '..')
 const BUILD_PATHS = resolveDesktopTargetBuildPaths()
 const DSH_OUTPUT_ROOT = BUILD_PATHS.dsh
 const BUILD_ROOT = mkdtempSync(join(tmpdir(), 'dsh-desktop-runtime-'))
@@ -167,6 +172,15 @@ async function main(): Promise<void> {
     if (!existsSync(join(DSH_OUTPUT_ROOT, 'node_modules', '@deepseek-ai', `libreoffice-kit-${officeEngine}`, 'prebuilds.json'))) {
       throw new Error(`desktop runtime: missing required LibreOffice engine ${officeEngine}`)
     }
+    // Fork (FORK-FEATURES.md R06): materialize the two private product plugins before the
+    // runtime descriptor seals the file list, resolving an external dsh-image-video checkout
+    // exactly like build:plugins (DSH_PRIVATE_PLUGIN_ROOTS → plugins/ → repo parent).
+    const privatePlugins = materializePrivatePlugins(
+      privatePluginRoots(REPOSITORY_ROOT),
+      join(DSH_OUTPUT_ROOT, 'node_modules'),
+      release.version,
+    )
+    await verifyPrivatePluginHostImports(privatePlugins)
     if (process.platform === 'darwin' && process.env.DSH_DESKTOP_UNSIGNED !== '1') {
       const cacheDirectory = resolveMacOSSignatureCacheDirectory(process.env, BUILD_PATHS.root)
       await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'sign:dsh-native', () => signMacOSRuntime(DSH_OUTPUT_ROOT, resolveDesktopAppId(process.env), resolveMacOSSigningEnvironment(process.env), target.arch, cacheDirectory))

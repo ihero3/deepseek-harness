@@ -22,6 +22,10 @@ permissions:
 env:
   PRIMARY_NODE_VERSION: '24'
   DSH_TELEMETRY_DISABLED: '1'
+  # Fork: dsh-image-video is an independent repository checked out outside the pnpm
+  # workspace (see the plugin checkout steps). build:plugins and prepare-dsh() resolve
+  # it through this root, then the two product plugins are sealed into the runtime.
+  DSH_PRIVATE_PLUGIN_ROOTS: ${{ github.workspace }}/.private-plugins
   # Every job publishes with the same notes; the first release view-or-create wins.
   RELEASE_NOTES: |
     Desktop installers for alpha testing. No automatic updates on macOS or Linux; reinstall from a newer release.
@@ -67,8 +71,22 @@ jobs:
           Set-Content -Path 'apps/desktop/.env.windows' -Encoding ascii -Value @(
             'DSH_DESKTOP_APP_ID=com.deepseek.harness',
             'DSH_DESKTOP_AUTO_UPDATE_ENV=test',
-            'DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=https://harness-test.deepseek.com'
+            'DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=https://harness-test.deepseek.com',
+            'DSH_DESKTOP_MANDATORY_UPDATE_CONFIG=''{"allowedAuthOrigins":["https://open.feishu.cn","https://accounts.feishu.cn","https://passport.feishu.cn","https://login.feishu.cn"]}'''
           )
+
+      # Fork: the external plugin never joins the root pnpm workspace; pin its release tag
+      # and install its own dependencies so `build:plugins` and `prepare-dsh` can bundle it.
+      - name: Check out dsh-image-video plugin
+        uses: actions/checkout@v6
+        with:
+          repository: ihero3/dsh-image-video
+          ref: v1.1.5
+          path: .private-plugins/dsh-image-video
+
+      - name: Install dsh-image-video dependencies
+        working-directory: .private-plugins/dsh-image-video
+        run: pnpm install --frozen-lockfile
 
       - name: Install dependencies
         shell: pwsh
@@ -142,7 +160,21 @@ jobs:
           DSH_DESKTOP_APP_ID=com.deepseek.harness
           DSH_DESKTOP_AUTO_UPDATE_ENV=test
           DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=https://harness-test.deepseek.com
+          DSH_DESKTOP_MANDATORY_UPDATE_CONFIG='{"allowedAuthOrigins":["https://open.feishu.cn","https://accounts.feishu.cn","https://passport.feishu.cn","https://login.feishu.cn"]}'
           EOF
+
+      # Fork: the external plugin never joins the root pnpm workspace; pin its release tag
+      # and install its own dependencies so `build:plugins` and `prepare-dsh` can bundle it.
+      - name: Check out dsh-image-video plugin
+        uses: actions/checkout@v6
+        with:
+          repository: ihero3/dsh-image-video
+          ref: v1.1.5
+          path: .private-plugins/dsh-image-video
+
+      - name: Install dsh-image-video dependencies
+        working-directory: .private-plugins/dsh-image-video
+        run: pnpm install --frozen-lockfile
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -212,6 +244,18 @@ jobs:
           cat > apps/desktop/.env.linux <<'EOF'
           DSH_DESKTOP_APP_ID=com.deepseek.harness
           EOF
+
+      # Fork: Linux packages also carry the two product plugins (brand + image/video).
+      - name: Check out dsh-image-video plugin
+        uses: actions/checkout@v6
+        with:
+          repository: ihero3/dsh-image-video
+          ref: v1.1.5
+          path: .private-plugins/dsh-image-video
+
+      - name: Install dsh-image-video dependencies
+        working-directory: .private-plugins/dsh-image-video
+        run: pnpm install --frozen-lockfile
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
