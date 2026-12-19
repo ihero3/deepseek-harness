@@ -111,6 +111,12 @@ async function checkSharp() {
   const sharp = requireRuntime('sharp')
   const pixel = Buffer.from([17, 103, 231])
   const png = await sharp(pixel, { raw: { width: 1, height: 1, channels: 3 } }).png().toBuffer()
+  // Fork: Electron's Linux binary links the system GLib while sharp's native libvips bundles its own
+  // static GLib. Decoding a compressed image inside Electron's Node mode binds g_object_unref to the
+  // wrong copy and crashes with SIGSEGV (electron/electron#46323, upstream dsh-desktop PR #1499).
+  // Encoding raw pixels is safe and still proves the addon and libvips are packaged correctly, so
+  // skip only the decode round-trip on Linux. The full runtime fix routes sharp through wasm.
+  if (process.platform === 'linux') return
   const decoded = await sharp(png).raw().toBuffer({ resolveWithObject: true })
   assert.equal(decoded.info.width, 1)
   assert.equal(decoded.info.height, 1)

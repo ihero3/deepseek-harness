@@ -32,7 +32,7 @@ env:
 
     - Windows x64 (unsigned NSIS installer): Windows SmartScreen may show a warning; choose "More info" and "Run anyway".
     - macOS Apple Silicon (unsigned DMG, ad-hoc signed): after the first launch is blocked, allow it under System Settings -> Privacy & Security -> "Open Anyway".
-    - Linux x64 (AppImage and deb): the AppImage requires FUSE (libfuse2); the deb installs through dpkg/apt.
+    - Linux x64 (AppImage and deb): the AppImage requires FUSE (libfuse2); the deb installs through dpkg/apt. Known issue: native image decoding under Electron's Node mode can crash on some Linux GLib versions (electron/electron#46323); image generation via the bundled plugin is unaffected.
 
 jobs:
   build-windows:
@@ -104,7 +104,8 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           $version = $env:TAG.TrimStart('v')
-          $installer = "apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/dsh-threevideo-$version-win-x64.exe"
+          # Fork artifactName keeps the upstream unsigned marker: dsh-threevideo-<version>-<os>-<arch>-unsigned.<ext>
+          $installer = "apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/dsh-threevideo-$version-win-x64-unsigned.exe"
           if (-not (Test-Path $installer)) {
             Get-ChildItem -Recurse 'apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts'
             throw "installer not found: $installer"
@@ -189,7 +190,8 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           version="${TAG#v}"
-          dmg="apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/dsh-threevideo-$version-mac-arm64.dmg"
+          # Fork artifactName keeps the upstream unsigned marker.
+          dmg="apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/dsh-threevideo-$version-mac-arm64-unsigned.dmg"
           if [ ! -f "$dmg" ]; then
             find apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts -type f
             echo "disk image not found: $dmg" >&2
