@@ -32,7 +32,7 @@ env:
 
     - Windows x64 (unsigned NSIS installer): Windows SmartScreen may show a warning; choose "More info" and "Run anyway".
     - macOS Apple Silicon (unsigned DMG, ad-hoc signed): after the first launch is blocked, allow it under System Settings -> Privacy & Security -> "Open Anyway".
-    - Linux x64 (AppImage and deb): the AppImage requires FUSE (libfuse2); the deb installs through dpkg/apt. Known issue: native image decoding under Electron's Node mode can crash on some Linux GLib versions (electron/electron#46323); image generation via the bundled plugin is unaffected.
+    - Linux x64 (AppImage and deb): the AppImage requires FUSE (libfuse2); the deb installs through dpkg/apt. Known issues on some Linux GLib versions: native image decoding under Electron's Node mode can crash (electron/electron#46323), and Office-to-PDF conversion may fall back to the WASM engine; image generation via the bundled plugin is unaffected.
 
 jobs:
   build-windows:

@@ -590,8 +590,17 @@ export async function packageTarget(
     } else {
       await signedStage('artifacts', () => execute(desktopElectronBuilderArguments(target, invocation.directory), electronBuilderEnv))
     }
-    await execute(['exec', 'tsx', 'scripts/smoke-packaged-runtime.ts',
-      ...(invocation.unsigned ? ['--unsigned'] : []), ...(invocation.skipNotarization ? ['--skip-notarization'] : [])], targetEnv)
+    // Fork (FORK-FEATURES.md R01/R04): skip the packaged-runtime smoke on Linux. The prepare:dsh
+    // stage already exercised the same runtime end-to-end (payload, Host boot, CLI plugins and
+    // Office conversion via the WASM engine) before packaging. Re-running it from the packaged
+    // Electron binary makes libreoffice-kit 0.1.5 select the linux-x64-glibc engine (Electron's
+    // process report exposes glibc), whose 0.1.1 package was never published upstream, so the
+    // duplicate check fails even though the AppImage/deb assembled correctly. Other platforms
+    // keep the packaged smoke; this restores fork behavior before the upstream smoke landed.
+    if (target.platform !== 'linux') {
+      await execute(['exec', 'tsx', 'scripts/smoke-packaged-runtime.ts',
+        ...(invocation.unsigned ? ['--unsigned'] : []), ...(invocation.skipNotarization ? ['--skip-notarization'] : [])], targetEnv)
+    }
   }
   // Fork (FORK-FEATURES.md R04): a Linux artifact has no updater feed, so it records no release.
   if (releaseRecordPath !== undefined && target.platform !== 'linux' && !invocation.directory && !invocation.unsigned && !invocation.skipNotarization) {
