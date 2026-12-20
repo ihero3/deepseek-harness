@@ -23,7 +23,7 @@
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives'
-import { THREEVIDEO_LOGO_DATA_URI } from './threevideo-logo.tsx'
+import { ThreevideoIcon } from './threevideo-logo.tsx'
 // Type face only (the 'conversation.hero.brand.mark' slot augment); the
 // conversation package is not a client module-table entry, so value imports
 // would be inlined rather than shared.
@@ -49,14 +49,7 @@ function HeroBrandMark({ size = 34, className }: HeroBrandProps) {
   return (
     <span className="trHeroBrand">
       <FishLogo size={size} className={className} />
-      <img
-        className="trHeroBrandTile"
-        src={THREEVIDEO_LOGO_DATA_URI}
-        width={28}
-        height={28}
-        alt=""
-        aria-hidden="true"
-      />
+      <ThreevideoIcon size={28} className="trHeroBrandTile" />
       <span className="trHeroBrandTitle">{HERO_TITLE}</span>
     </span>
   )
