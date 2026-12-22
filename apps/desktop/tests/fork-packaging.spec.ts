@@ -137,4 +137,20 @@ describe('fork artwork matches the mark the client draws', () => {
     expect(script).toContain('FISH_LOGO_PATH')
     expect(script).toContain('icon-windows.svg')
   })
+
+  it('ships a 164x314 uninstaller sidebar bitmap', () => {
+    // NSIS stretches this onto the uninstall welcome page; a wrong edge length clips or blurs.
+    expect(pngEdge(readFileSync(forkAsset('uninstaller-sidebar.png')))).toEqual({ width: 164, height: 314 })
+  })
+
+  it('renders the uninstaller sidebar from the same truths as the installer banner', () => {
+    // The uninstall welcome page used to show the traced "3" and "Threerouter" wordmark long after
+    // the install banner was fixed. Both banners must share one render source so they cannot drift.
+    const script = readFileSync(new URL('../scripts/render-fork-brand.mjs', import.meta.url), 'utf8')
+    expect(script).toContain('function sidebarSvg')
+    expect(script).toContain('uninstaller-sidebar.png')
+    expect(script).toContain('sidebarWordmarkLines()')
+    // The wordmark must come from the shared product name, never a hardcoded string.
+    expect(script.match(/sidebarWordmarkLines\(\)\s*\{[^}]*FORK_PRODUCT_NAME/s)).not.toBeNull()
+  })
 })

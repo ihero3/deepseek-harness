@@ -17,6 +17,12 @@
  * Dark variant paints fish + wordmark white; light paints them near-black. The mark itself is
  * theme-invariant.
  *
+ * The same truths also feed the vertical uninstaller sidebar (164x314, white background):
+ *   logo row y 100-144: fish + mark, centred
+ *   wordmark y 190-220 : two lines, centred
+ * NSIS stretches this bitmap on the uninstall welcome page; the old art there still showed the
+ * traced "3" and "Threerouter", so it is rendered here too instead of being hand-edited.
+ *
  * Usage: `pnpm run render:fork-brand` in `apps/desktop`.
  */
 
@@ -74,6 +80,41 @@ export async function bannerSvg(dark, fish, mark) {
 </svg>`
 }
 
+/** Split the shared product name into the two centred lines the sidebar artwork uses. */
+export function sidebarWordmarkLines() {
+  const parts = FORK_PRODUCT_NAME.split(/\s+for\s+/i)
+  return parts.length === 2 ? [parts[0], `for ${parts[1]}`] : [FORK_PRODUCT_NAME]
+}
+
+/**
+ * Build the uninstaller sidebar SVG at 164x314. `prepare-windows-installer.ps1` flattens this
+ * PNG onto white and converts it to the BMP NSIS draws on the uninstall welcome page.
+ */
+export function sidebarSvg(fish, mark) {
+  const fg = '#0E1115'
+  const [line1, line2] = sidebarWordmarkLines()
+  // Keep the fish's native aspect ratio; the mark is square. Centre the row inside 164 px.
+  const fishW = 48, fishH = fishW * fish.height / fish.width
+  const markW = 44
+  const rowW = fishW + 10 + markW
+  const fishX = (164 - rowW) / 2, markX = fishX + fishW + 10
+  const fishY = 104, markY = 101
+  const markS = markW / 1024
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="164" height="314" viewBox="0 0 164 314">
+  <rect width="164" height="314" fill="#FFFFFF"/>
+  <g transform="translate(${fishX} ${fishY}) scale(${fishW / fish.width} ${fishH / fish.height})">
+    <path d="${fish.d}" fill="${fg}"/>
+  </g>
+  <g transform="translate(${markX} ${markY}) scale(${markS})">
+    ${mark}
+  </g>
+  <text x="82" y="190" text-anchor="middle" fill="${fg}"
+    font-family="Segoe UI, Arial, sans-serif" font-size="15">${line1}</text>
+  <text x="82" y="212" text-anchor="middle" fill="${fg}"
+    font-family="Segoe UI, Arial, sans-serif" font-size="15">${line2}</text>
+</svg>`
+}
+
 const fish = await fishTruth()
 const mark = await markPaths()
 for (const target of BRAND_TARGETS) {
@@ -84,4 +125,9 @@ for (const target of BRAND_TARGETS) {
     .toBuffer()
   await writeFile(new URL(`../resources-fork/${target.name}`, import.meta.url), buf)
   console.log(`rendered ${target.name} ${600 * target.scale}x${196 * target.scale} ${buf.length}B`)
+}
+{
+  const buf = await sharp(Buffer.from(sidebarSvg(fish, mark))).png().toBuffer()
+  await writeFile(new URL('../resources-fork/uninstaller-sidebar.png', import.meta.url), buf)
+  console.log(`rendered uninstaller-sidebar.png 164x314 ${buf.length}B`)
 }
