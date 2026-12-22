@@ -109,8 +109,9 @@ git commit && git push origin master
   - `fork-packaging.mjs` → `mac.icon` / `win.icon` / `linux.icon`、`extraResources` 里 `icon.png` 取 `icon-windows.png`、`tray.ico` 取 `tray-windows.ico`。
   - `apps/desktop/src/main.ts` → `brandIconPath()`（**开发模式**窗口 `icon` 与 About 面板）；**开发模式**托盘路径指向 `resources-fork/tray-windows.ico`。
   - `apps/desktop/scripts/fork-tray-icon.ts` → 整幅渲染 `resources-fork/icon-windows.svg` 生成 `resources-fork/tray-windows.ico`（`pnpm run render:tray-icon-fork`）。
-  - `apps/desktop/scripts/prepare-windows-installer.ps1` → 5 张安装页位图从 `../resources-fork` 读取。
-- **必须保留**：上述路径引用与托盘渲染脚本。
+  - `apps/desktop/scripts/render-fork-brand.mjs` → 从 `FishLogo.tsx` 的 `FISH_LOGO_PATH` + `icon-windows.svg` + `fork-packaging.mjs` 的 `FORK_PRODUCT_NAME` 渲染 4 张安装页 banner（鲸鱼 + 扁平标 + 产品名；`pnpm run render:fork-brand`）。2026-12-22 前这 4 张是旧「鲸鱼 + 老 3 标 + Threerouter」位图，与应用/托盘/侧边栏的扁平标不一致。
+  - `apps/desktop/scripts/prepare-windows-installer.ps1` → 5 张安装页位图从 `../resources-fork` 读取（深色 banner 铺 `#151517`、浅色铺白底）。
+- **必须保留**：上述路径引用、托盘渲染脚本与 banner 渲染脚本。
 - **绝对不要动**：上游路径 `apps/desktop/resources/**` 与 `apps/desktop/installer/assets/**` 必须与上游逐字节一致（这是冲突面的隔离手段）。
 - **托盘不复用上游渲染器**：fork 的 `icon-windows.svg` 是扁平导出、没有 `tray-glyph` 组，且上游渲染器"绕底板中心放大 20%"按鲸鱼几何调整、会把字标切角，故 fork 整幅光栅化，只借上游的 `packIco`/`TRAY_ICON_SIZES`。不要"修"回上游渲染器。
 - **验证**：`apps/desktop/tests/fork-packaging.spec.ts`、`tray-icon.spec.ts`、`installer-packaging.spec.ts`（品牌接线守卫）。

@@ -114,4 +114,27 @@ describe('fork artwork matches the mark the client draws', () => {
     expect(svg).toContain('fill="#2F6FED"')
     expect(svg).not.toContain('<image')
   })
+
+  it('ships installer banner bitmaps at the size pages.nsh stretches them to', () => {
+    // The welcome/progress banner used to show the old "3" mark and a "Threerouter" wordmark.
+    // Regenerate with render:fork-brand; the installer loads brand{,-2x}{,-dark}.bmp converted
+    // from these PNGs, so a wrong edge length would stretch or clip on real Windows displays.
+    for (const [name, width, height] of [
+      ['brand.png', 600, 196],
+      ['brand-2x.png', 1200, 392],
+      ['brand-dark.png', 600, 196],
+      ['brand-dark-2x.png', 1200, 392],
+    ] as const) {
+      expect(pngEdge(readFileSync(forkAsset(name))), name).toEqual({ width, height })
+    }
+  })
+
+  it('renders the installer banner from the shared product name + fish + flat mark truths', () => {
+    // Guards the render source: a merge that hardcodes a "Threerouter" wordmark, or restores the
+    // old auto-traced "3" into the banner, would only show up in the installer on a real machine.
+    const script = readFileSync(new URL('../scripts/render-fork-brand.mjs', import.meta.url), 'utf8')
+    expect(script).toContain("import { FORK_PRODUCT_NAME } from './fork-packaging.mjs'")
+    expect(script).toContain('FISH_LOGO_PATH')
+    expect(script).toContain('icon-windows.svg')
+  })
 })
