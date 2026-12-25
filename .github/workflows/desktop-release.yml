@@ -81,7 +81,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ihero3/dsh-image-video
-          ref: v1.1.7
+          ref: v1.1.10
           path: .private-plugins/dsh-image-video
 
       - name: Install dsh-image-video dependencies
@@ -170,7 +170,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ihero3/dsh-image-video
-          ref: v1.1.7
+          ref: v1.1.10
           path: .private-plugins/dsh-image-video
 
       - name: Install dsh-image-video dependencies
@@ -252,7 +252,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ihero3/dsh-image-video
-          ref: v1.1.7
+          ref: v1.1.10
           path: .private-plugins/dsh-image-video
 
       - name: Install dsh-image-video dependencies
